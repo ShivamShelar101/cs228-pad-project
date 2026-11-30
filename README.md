@@ -67,12 +67,6 @@ validation only, trains it on 3 seeds, and writes the final comparison table and
   Then `caffeinate -i bash scripts/run_data3_mac.sh ~/Downloads/mac_data3.zip` retrains the baselines and the defense on
   it. Output: `results_data3.zip`.
 
-* **Improvement experiments:** `caffeinate -i bash scripts/run_improve_mac.sh` (after the data v3 run) tries weight
-  interpolation between each baseline and its defended model (`training/interpolate.py`, no training) and the TRADES
-  loss (`train_hardened.py --trades_beta`), selects on validation, and writes `results/improve/`.
-* **Data v4:** `notebooks/kaggle_data4.ipynb` (Kaggle CPU) boosts PC-screen spoofs further
-  (`--type_boost 7=8 --oversample 8`); then `scripts/run_data4_mac.sh ~/Downloads/mac_data4.zip`.
-
 ## What it does
 1. Trains a ResNet-18 live-vs-spoof detector on face crops from CelebA-Spoof (baseline).
 2. Attacks it with a digital PGD attack (budget 8/255 pixel levels, 10 steps).
@@ -99,16 +93,3 @@ validation only, trains it on 3 seeds, and writes the final comparison table and
 - The regularizer is a single-dataset simplification of the CVPR 2023 method, not a reproduction.
 - The attack is digital only, so results speak to digital robustness.
 - The dataset is used under CelebA-Spoof's non-commercial research license: do not redistribute it.
-
-## Kiosk Guard demo (final models)
-
-```bash
-bash scripts/prepare_demo_mac.sh          # exports the data v3 seed-2 models to ONNX, writes thresholds.json
-                                          # (validation operating points) and demo_images/ (clean + attacked pairs)
-cd app/backend && uvicorn main:app --port 8000        # terminal 1
-cd app/frontend && npm install && npm run dev         # terminal 2, then open the printed address
-```
-Three things to show: (1) a live face at the webcam; (2) a face on a phone screen held to the camera; (3) upload
-`demo_images/clean_00.png`, then `demo_images/attacked_00.png`: the attack (2/255) flips the baseline to LIVE
-while the hardened model should stay SPOOF; `demo_images/summary.json` records how many pairs the hardened model holds.
-`demo_images/` contains dataset crops and is git-ignored.

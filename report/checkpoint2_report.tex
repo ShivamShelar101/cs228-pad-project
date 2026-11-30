@@ -1,0 +1,384 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx,booktabs,amsmath,amssymb,xcolor,cite,tikz,multirow}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+\emergencystretch=2.5em
+
+% Blue = scope change since the proposal / correction asked for in the Checkpoint 1 feedback.
+\newcommand{\scope}[1]{\textcolor{blue}{#1}}
+% Red = value that the final reproducible run (scripts/run_tradeoff_mac.sh) fills in; none may remain at submission.
+\newcommand{\pending}[1]{\textcolor{red}{[#1]}}
+\newcommand{\fig}[2]{\IfFileExists{figures/#1}{\includegraphics[width=#2]{#1}}%
+  {\fbox{\parbox[c][3.0cm][c]{\dimexpr#2-2\fboxsep-2\fboxrule\relax}{\centering\footnotesize\textcolor{red}{figure pending:\\\detokenize{#1}}}}}}
+\newcommand{\pct}[1]{#1\%}
+
+\begin{document}
+\title{The Price of Robustness: Clean Accuracy versus\\ Adversarial Resistance in Face Presentation Attack Detection}
+\author{\IEEEauthorblockN{Shivam Shelar}
+\IEEEauthorblockA{Department of Computer Science, San Jos\'e State University\\
+\textbf{Project nature:} \emph{Build} an adversarially robust face presentation attack detector.\\
+\textbf{Code:} \url{https://github.com/ShivamShelar101/cs228-pad-project}}}
+\maketitle
+
+\begin{abstract}
+A face presentation attack detector (PAD) can be made resistant to small adversarial perturbations by adversarial
+training, but the robustness has a price: the hardened model accepts more fake faces when nobody attacks it. We
+measure that trade-off on CelebA-Spoof with a ResNet-18 detector, counting attack success over all 600 test fakes.
+Without an attack, the baseline accepts \pct{19.4} of the fakes and the adversarially fine-tuned model \pct{40.0}; with
+a perturbation of only $1/255$ per pixel the baseline accepts every fake, while the defended model accepts \pct{48.4}
+(3 seeds). Even a quarter of a grey level per pixel makes the baseline accept 89\% of the fakes: the two models cross
+at about $0.04/255$, so the baseline is safer only when nobody can alter the image. Correcting a train/test shift in the
+data lowers the price, and the cost falls almost entirely on sharp screen replays.
+\end{abstract}
+
+% =====================================================================
+\section{Problem Statement and Motivation}
+\textbf{Problem.} PAD decides, from a single RGB face image $x$, whether the camera sees a live person or a
+presentation attack (a printed photo, a poster, or a face replayed on a screen). A classifier outputs
+$p(x)\in[0,1]$, the probability that $x$ is live, and accepts $x$ when $p(x)>\tau$. We report the ISO/IEC 30107-3
+rates~\cite{iso30107}: APCER (attacks accepted), BPCER (live faces rejected) and their mean ACER. An attacker may add a
+perturbation $\delta$ with $\|\delta\|_\infty\le\epsilon$ to a fake to make it pass. \scope{The paper's subject is the
+trade-off between the two settings: how many fakes each model accepts with no attack ($\epsilon=0$) and as $\epsilon$
+grows, counted over all test fakes.}
+
+\textbf{Why it matters.} Face checks gate remote identity verification, payments and self-service kiosks, and print or
+replay spoofs remain the cheapest attack~\cite{yu2023survey}. In remote checks the attacker can inject frames through
+a virtual camera, so every pixel is under their control and digital adversarial perturbations are a realistic
+threat; AdvGen showed such perturbations can even survive print and recapture~\cite{patnaik2023advgen}. A deployer must
+choose between a model that is better when nobody attacks and one that is better when someone does, and needs to
+know the price of each.
+
+\textbf{Scope changes since the proposal and Checkpoint 1 (in blue).}
+\scope{(i) Print and replay attacks only; masks are excluded. (ii) A balanced, subject-capped subset of CelebA-Spoof
+rather than all 625K images. (iii) Digital PGD attack~\cite{madry2018pgd}; physical attacks are limited to a recapture
+test of the demo. (iv) The defense targets small budgets ($\le 2/255$), because robustness at $8/255$ was not
+achievable (Sec.~VI-E). (v) The trajectory regularizer of~\cite{sun2023sa} is kept, but an ablation shows it has no
+measurable effect. (vi) Following the Checkpoint 1 feedback: the trade-off is now the main subject, attack success is
+counted over all 600 test fakes, and the repository link is on the cover. (vii) The training and validation splits
+were rebuilt to correct a train/test shift (Sec.~III); the test split is unchanged and the baseline was rerun.}
+
+% =====================================================================
+\section{Related Work}
+Table~\ref{tab:rw} compares seven peer-reviewed papers with this project.
+\textbf{CelebA-Spoof}~\cite{zhang2020celebaspoof} introduced the dataset we use (625,537 images, 10,177 subjects, 40
+face attributes plus spoof type, lighting and environment) and AENet, a ResNet-18 trained with auxiliary semantic
+labels; its best variant reports APCER \pct{2.29}, BPCER \pct{0.96} and AUC 0.9989 on the full intra-test protocol. We
+use the same data and backbone but no auxiliary labels, about 3\% of the images and a 600/600 subject-capped test
+sample, so our clean error is higher; unlike AENet we evaluate under attack.
+\textbf{SA-FAS}~\cite{sun2023sa} keeps domains separable but aligns the live-to-spoof direction across domains; on the
+OULU/CASIA/Replay/MSU leave-one-out protocol it reports an average HTER of \pct{14.25} in its conservative setting.
+We borrow its trajectory idea as a single-domain regularizer; it does not study adversarial inputs.
+\textbf{AdvGen}~\cite{patnaik2023advgen} generates physical adversarial faces that fool ten PAD models on four datasets
+with up to about \pct{82} success after print or replay. It proposes no defense; we take its threat model, scale it
+down to digital PGD and study the defense side.
+\textbf{PGD adversarial training}~\cite{madry2018pgd} frames robustness as min-max optimization; on CIFAR-10 at
+$8/255$ it reaches \pct{45.8} robust accuracy (PGD-20) at \pct{87.3} clean accuracy. Our defense is this method,
+fine-tuned from a clean model at a smaller budget.
+\textbf{Tsipras et al.}~\cite{tsipras2019odds} prove that robustness and standard accuracy can be at odds even in
+simple settings, because robust models learn different features. Our results are an instance of this tension in a
+biometric task, where the lost accuracy is concentrated on one attack type.
+\textbf{TRADES}~\cite{zhang2019trades} splits robust error into natural and boundary error and trades them with a
+weight $\beta$; the released CIFAR-10 model keeps \pct{84.9} clean accuracy with about \pct{53} under AutoAttack. In our
+fine-tuning setup it did not converge (Sec.~VI-E).
+\textbf{WiSE-FT}~\cite{wortsman2022wiseft} interpolates the weights of a fine-tuned model with the original and gains 4
+to 6 points under distribution shift on ImageNet. We use the same interpolation to trace the clean/robust trade-off
+between our two models.
+
+\begin{table*}[t]\centering\small
+\caption{Related work and this project (one row per paper, this project last).}\label{tab:rw}
+\begin{tabular}{p{2.5cm}p{2.6cm}p{2.8cm}p{3.5cm}p{4.3cm}}\toprule
+Paper & Data & Model / method & Main result & Relation to this project\\\midrule
+CelebA-Spoof~\cite{zhang2020celebaspoof} & CelebA-Spoof, intra-test & AENet (ResNet-18 + aux.\ labels) & APCER 2.29\%, BPCER 0.96\% & Same data and backbone; we add attacks, use a subset\\
+SA-FAS~\cite{sun2023sa} & OULU, CASIA, Replay, MSU & Separability + alignment (IRM) & Avg.\ HTER 14.25\% (cross-domain) & Its regularizer adapted; no attacks studied\\
+AdvGen~\cite{patnaik2023advgen} & 4 PAD datasets & GAN physical attack & Up to $\approx$82\% success on 10 PADs & Threat model; we scale it to digital PGD\\
+Madry et al.~\cite{madry2018pgd} & MNIST, CIFAR-10 & PGD adversarial training & 45.8\% robust at $8/255$ (CIFAR) & Our defense, at $2/255$ on faces\\
+Tsipras et al.~\cite{tsipras2019odds} & MNIST, CIFAR-10, ImageNet & Theory + experiments & Robustness can cost accuracy & Our result is a PAD instance\\
+TRADES~\cite{zhang2019trades} & CIFAR-10 & Natural + boundary loss & 84.9\% clean, $\approx$53\% AutoAttack & Tried; did not converge here\\
+WiSE-FT~\cite{wortsman2022wiseft} & ImageNet + shifts & Weight interpolation & +4--6 pts under shift & Used to trace our trade-off\\\midrule
+\textbf{This project} & CelebA-Spoof subset (print/replay) & ResNet-18 + PGD fine-tuning & Fakes accepted at $1/255$: 100\% $\to$ 48.4\% & Measures the clean cost of robustness\\\bottomrule
+\end{tabular}
+\end{table*}
+
+% =====================================================================
+\section{Data Engineering}
+\textbf{Origin.} CelebA-Spoof~\cite{zhang2020celebaspoof} (non-commercial research license), Kaggle copy
+(\texttt{attentionlayer241/\allowbreak celeba-spoof-\allowbreak for-face-\allowbreak antispoofing}, 58.8\,GB), official
+intra-test protocol. No data is committed; the README gives the download and preparation commands.
+
+\textbf{Characteristics.} 8,192 training and 1,004 test subject folders; labels: live/spoof, spoof type, illumination,
+environment and 40 face attributes. There are no recording sessions: live images are web photos and spoofs are
+re-captures, so the subject is the grouping unit. Our subset averages 2.4 crops per subject per class (at most 8).
+Source resolutions vary; every model input is a $224\times224$ crop.
+
+\textbf{Cleaning and preprocessing} (\texttt{data/\allowbreak prepare\_celeba\_\allowbreak spoof.py}): (1) keep labelled images of the six
+print/replay types; (2) crop a square of $1.5\times$ the annotated face box, keeping attack evidence such as screen
+bezels; (3) \emph{reject} crops that run off the photo, because zero-padded borders appeared in 33\% of live but 60\% of
+spoof crops at first load, a shortcut (2.3\% vs 5.3\% after the fix); (4) at most 8 images per subject per class, to
+spread the data over more people; (5) resize to $224\times224$ and normalize with ImageNet statistics. Sampling is
+deterministic (seed 42). No hand-made features or PCA: the CNN learns from pixels.
+
+\textbf{Schema sanity and quality.} No sample lacks a face box or metadata. Train and validation subjects are
+disjoint; one of 384 test subjects also appears in CelebA-Spoof's training folders. Near-duplicate hashing finds 39
+groups, 5 of them across splits and none with conflicting labels (5 of 19,200 crops). The main shortcoming is a
+\emph{distribution shift}: PC-screen replays are 40.5\% of test fakes but were 17.6\% of training fakes in the
+Checkpoint 1 split, and they cause most errors (Sec.~VI).
+
+\textbf{Split} (Table~\ref{tab:split}). \scope{To reduce the shift we rebuilt train and validation (data v3): three
+times as many crops, with PC-screen fakes drawn three times as readily (23.1\% of training fakes). The test split is
+byte-for-byte the Checkpoint 1 test set, and the baseline was retrained on the new split. A further rebuild with 28.5\%
+PC screens (data v4) gave no further gain within seed noise, so v3 is final.}
+
+\begin{table}[t]\centering\small
+\caption{Prepared face crops, data v3 (live / spoof).}\label{tab:split}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}\toprule
+Split & Crops per class & Subjects & PC share (fakes) \\\midrule
+Train & 7,650 / 7,650 & 4,636 & 23.1\% \\
+Val & 1,350 / 1,350 & 818 & 22.0\% \\
+Test (unchanged) & 600 / 600 & 384 & 40.5\% \\\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Exploratory Data Analysis}
+\begin{figure}[t]\centering
+\fig{class_balance.png}{0.47\linewidth}\hfill\fig{spoof_types_v3.png}{0.51\linewidth}
+\caption{Left: classes are balanced by construction (Checkpoint 1 split; data v3 is balanced the same way). Right:
+spoof-type mix in data v3; PC-screen replays are still twice as common in test as in train.}\label{fig:balance}
+\end{figure}
+\begin{figure}[t]\centering
+\fig{univariate.png}{\linewidth}
+\caption{Image statistics, live vs spoof (histograms top, box plots bottom). Spoofs are less saturated and less sharp
+on average, but every distribution overlaps heavily.}\label{fig:uni}
+\end{figure}
+\begin{figure}[t]\centering
+\fig{correlation.png}{0.48\linewidth}\hfill\fig{by_type.png}{0.50\linewidth}
+\caption{Left: correlation of the statistics with each other and the label (none exceeds $|r|=0.40$). Right: sharpness
+and high-frequency energy by type; the sharpest PC-screen replays overlap live faces.}\label{fig:bi}
+\end{figure}
+\textbf{Class balance} (Fig.~\ref{fig:balance}): balanced classes, so we report APCER and BPCER separately rather than
+oversampling; the type imbalance motivates per-type error analysis. \textbf{Univariate} (Fig.~\ref{fig:uni}):
+brightness is nearly identical (113 vs 109); spoofs are less saturated (93 vs 71) and less sharp ($\log_{10}$
+Laplacian variance 2.52 vs 2.15). \textbf{Bivariate} (Fig.~\ref{fig:bi}): correlations with the label are moderate at
+best (sharpness 0.40, saturation 0.39 in data v3), and sharpness and high-frequency energy correlate ($r=0.60$).
+Together they justify a learned model and predict its failure on sharp screen replays.
+
+% =====================================================================
+\section{System and Experiment Architecture}
+Fig.~\ref{fig:arch} shows the pipeline with the component this project makes robust and the point where the attacker
+enters. A PAD system stores no template: the decision is made per image, so there is no enrollment database
+(\emph{template storage does not apply}; the closest equivalent is the stored threshold $\tau$, chosen on validation).
+
+\begin{figure*}[t]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize,
+  blk/.style={draw, rounded corners=2pt, align=center, minimum height=15mm, text width=27mm, fill=white},
+  hl/.style={blk, draw=teal!70!black, line width=1pt, fill=teal!8},
+  sm/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, text width=27mm, fill=white},
+  att/.style={draw=red!70!black, fill=red!6, rounded corners=2pt, align=center, text width=46mm, line width=0.8pt},
+  arr/.style={-{Latex[length=2mm]}, thick}]
+\node[blk] (in) at (0,0) {\textbf{Input}\\camera frame (demo) or\\CelebA-Spoof image};
+\node[blk] (pre) at (3.6,0) {\textbf{Preprocessing}\\(1) face box: label/MediaPipe\\(2) square crop $1.5\times$\\(3) resize $224{\times}224$\\(4) ImageNet normalize};
+\node[hl, text width=33mm] (fe) at (7.9,0) {\textbf{Feature extraction}\\ResNet-18: conv $7{\times}7$,\\4 residual stages (64--512),\\global avg.\ pool\\$\to$ 512-d embedding $h(x)$};
+\node[blk] (cl) at (12.2,0) {\textbf{Classifier}\\linear $512\to1$ logit $z$\\$p=\sigma(z)$};
+\node[blk, text width=24mm] (dec) at (15.7,0) {\textbf{Decision}\\$p>\tau$: LIVE\\otherwise SPOOF};
+\draw[arr] (in) -- (pre); \draw[arr] (pre) -- (fe); \draw[arr] (fe) -- (cl); \draw[arr] (cl) -- (dec);
+\coordinate (inj) at ($(pre.east)!0.5!(fe.west)$);
+\node[att] (atk) at ($(inj)+(0,2.5)$) {\textbf{Attacker (white-box)} adds $\delta$, $\|\delta\|_\infty\le\epsilon$,\\to the crop of a fake; knows the weights,\\gradients and $\tau$ (PGD, digital injection)};
+\draw[arr, red!70!black] (atk.south) -- (inj) node[pos=0.45, right, font=\scriptsize, text=red!70!black]{$x+\delta$};
+\node[draw=teal!70!black, dashed, rounded corners=2pt, align=center, text width=50mm, fill=teal!4] (def) at (7.9,-2.4)
+  {\textbf{Component made robust:}\\ResNet-18 weights, by PGD adversarial\\fine-tuning at $\epsilon_{\text{train}}=2/255$};
+\draw[arr, teal!70!black, dashed] (def) -- (fe);
+\node[sm] (split) at (0,-2.4) {train / val / test\\(subject-disjoint)};
+\draw[arr, dashed] (split) -- (in);
+\node[sm] (ev) at (12.2,-2.4) {evaluation: APCER,\\BPCER, attack success};
+\draw[arr, dashed] (cl) -- (ev);
+\node[sm, text width=24mm] (thr) at (15.7,-2.4) {$\tau$: validation\\EER threshold};
+\draw[arr, dashed] (thr) -- (dec);
+\end{tikzpicture}}
+\caption{Experiment architecture. Solid arrows: inference path (identical in the Kiosk Guard demo, which uses
+MediaPipe for the face box). Red: where the attacker enters and what they control. Teal: the component this project
+makes robust. Dashed: data split, threshold selection and evaluation. No template is stored.}\label{fig:arch}
+\end{figure*}
+
+% =====================================================================
+\section{Methodology}
+\subsection{Model and threat model}
+\textbf{Architecture.} ResNet-18~\cite{he2016resnet} with ImageNet weights: a $7{\times}7$ convolution (64 channels,
+stride 2) and max pooling, four stages of two basic residual blocks with 64, 128, 256 and 512 channels ($3{\times}3$
+convolutions, batch normalization, ReLU), global average pooling to a 512-d embedding $h(x)$, and a linear layer to one
+logit $z=w^\top h(x)+b$, $p=\sigma(z)$. \textbf{Threshold:} $\tau$ is the validation EER point of each model (one per
+seed); results are also given at $\tau=0.5$.
+\textbf{Threat model.} White-box: the attacker knows the weights, can compute gradients, and controls every pixel of
+the cropped fake (digital injection), within $\|\delta\|_\infty\le\epsilon$, $\epsilon\in\{0.25,0.5,1,2,4,8\}/255$. The
+goal is to have a fake accepted. Attack: PGD with a random start, step $\alpha=\epsilon/4$ (floored at $0.25/255$; $0.5/255$ in the 10-step
+sweep), 10 or 20 steps, checked against a stronger attack (PGD-50, two restarts, cross-entropy and raw-logit losses).
+
+\subsection{Mathematical formalism}
+With label $y\in\{0,1\}$ (1 = live) and $\ell(z,y)=-y\log\sigma(z)-(1-y)\log(1-\sigma(z))$, the baseline minimizes
+$\mathbb{E}_{(x,y)}\,\ell(f_\theta(x),y)$. PGD for a fake $x$ ascends toward ``live'':
+\begin{equation}
+x^{t+1}=\Pi_{\mathcal{B}_\epsilon(x)}\!\left(x^{t}-\alpha\,\mathrm{sign}\,\nabla_{x}\,\ell\!\left(f_\theta(x^t),1\right)\right),
+\end{equation}
+where $\Pi$ projects onto the $\ell_\infty$ ball of radius $\epsilon$ and onto valid pixels; real faces are attacked
+toward ``spoof'' symmetrically. Adversarial fine-tuning minimizes
+\begin{equation}
+\mathcal{L}(\theta)=\frac{\sum_{i}\sum_{g\in\{c,a,n\}} w_g\,\ell\big(f_\theta(x_i^{g}),y_i\big)}{\sum_i\sum_g w_g}
++\lambda\,R_{\text{traj}}(\theta),
+\end{equation}
+over the clean image $x^c$, its PGD version $x^a$ ($\epsilon_{\text{train}}=2/255$) and a random-sign noise copy $x^n$
+of the same size (a control so that ``perturbed'' is not learned as ``fake''), with $w_c=w_a=w_n=1$, $\lambda=0.1$, and
+$R_{\text{traj}}=1-\cos(\bar h_{\text{live}}-\bar h_{\text{spoof}},\,c_{\text{live}}-c_{\text{spoof}})$, the
+alignment of the batch live-to-spoof direction with its running average $c$~\cite{sun2023sa}.
+\scope{Following the feedback, attack success is counted over all $N_s=600$ test fakes,}
+\begin{equation}
+\mathrm{AS}(\epsilon)=\frac{1}{N_s}\sum_{x\in\text{fakes}}\mathbb{1}\!\left[\sigma\!\left(f_\theta(x+\delta_\epsilon)\right)>\tau\right],
+\end{equation}
+so $\mathrm{AS}(0)=$ APCER and the curve shows the whole trade-off; the conditional rate over fakes rejected without an
+attack is kept as a secondary view.
+
+\subsection{Training strategy}
+\textbf{Baseline:} AdamW, learning rate $10^{-4}$, batch 32, 5 epochs, augmentation by horizontal flip and colour jitter
+(0.2); the epoch with the best validation accuracy is kept. \textbf{Defense:} fine-tuned from each baseline seed with
+AdamW at $2\times10^{-5}$, batch 32, 8 epochs, PGD-10 at $2/255$ inside training; the epoch maximizing
+$\min(\text{clean val acc},\text{attacked val acc})$ is kept. \textbf{Tuned on validation only:} the epoch, the
+threshold $\tau$, and the choice among variants (training budget, attack weight, weight interpolation, TRADES).
+\textbf{Seeds} 0, 1, 2 fix all randomness (\texttt{utils/seed.py}).
+
+\subsection{Changes since the proposal and Checkpoint 1}
+\scope{From training from ImageNet weights at $8/255$ to fine-tuning at $2/255$, because $8/255$ either failed to fit
+or learned to recognize the attack pattern (gradient masking~\cite{athalye2018obfuscated}, caught by the budget sweep);
+from data v2 to data v3 to correct the shift; from the conditional to the unconditional attack success; and the
+regularizer is reported as an ablation without effect.}
+
+\subsection{Alternatives tried}
+All were selected on validation and are compared on test in Fig.~\ref{fig:alt}. Weight interpolation between each
+baseline and its defended model~\cite{wortsman2022wiseft} ($\alpha=0.25,0.5,0.75$) moves smoothly back toward the
+baseline: clean ACER 19.8, 15.3, 12.9\% with conditional attack success at $2/255$ of 37.4, 60.8, 98.9\%; none beats the
+defense on both. TRADES ($\beta=1,3$) collapsed to accepting most fakes (APCER 96.5\% and 80.3\%). Removing the
+regularizer changed seed-0 results by under one point. Training at $1/255$ or with half-weighted attacks lowered the
+clean cost but lost robustness in proportion.
+
+% =====================================================================
+\section{Results and Comparison with the Baseline}
+\subsection{Clean performance with counts}
+\begin{table}[t]\centering\small
+\caption{Clean test results (600 live, 600 spoof); mean $\pm$ std over 3 seeds, counts per seed (0/1/2). C1 =
+Checkpoint 1 baseline (data v2).}\label{tab:clean}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}\toprule
+ & Baseline C1 & Baseline v3 & Defense v3 \\\midrule
+\multicolumn{4}{l}{\emph{threshold 0.5}}\\
+APCER & $28.8\pm8.7$\% & $19.4\pm6.5$\% & $40.0\pm2.2$\% \\
+\quad counts & 135/232/151 & 160/105/85 & 251/225/244 \\
+BPCER & $1.3\pm0.9$\% & $0.8\pm0.2$\% & $4.8\pm1.4$\% \\
+\quad counts & 10/2/12 & 4/5/6 & 21/38/27 \\
+\multicolumn{4}{l}{\emph{validation-chosen threshold $\tau$}}\\
+$\tau$ & $0.45\pm0.29$ & $0.46\pm0.13$ & $0.72\pm0.06$ \\
+APCER & $31.3\pm3.6$\% & $19.6\pm2.7$\% & $31.5\pm0.7$\% \\
+\quad counts & 163/204/196 & 133/118/101 & 185/189/193 \\
+BPCER & $1.3\pm0.4$\% & $0.8\pm0.3$\% & $9.5\pm0.2$\% \\
+\quad counts & 8/10/5 & 7/4/3 & 57/58/56 \\
+ACER & $16.3\pm1.8$\% & $10.2\pm1.5$\% & $20.5\pm0.3$\% \\\midrule
+Test EER & $10.6\pm2.5$\% & $6.7\pm1.2$\% & $19.3\pm0.8$\% \\
+Test AUC & 0.963 & 0.982 & 0.899 \\\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:clean}. Correcting the split cuts the baseline's ACER at its operating point from 16.3\% to 10.2\% on
+the identical test set, and its validation threshold now transfers to test. The defense pays for robustness: at its
+operating point it accepts 31.5\% of fakes and rejects 9.5\% of real faces. Fig.~\ref{fig:roc} puts both on the same
+ROC and DET axes.
+
+\subsection{The trade-off over all 600 fakes}
+\begin{table}[t]\centering\small
+\caption{Share (\%) of all 600 test fakes accepted as live by attack budget (PGD-20, mean over 3 seeds; std
+$\le$2.2 points except the baseline at $\epsilon=0$, 2.7 and 6.5).}\label{tab:trade}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{lccccccc}\toprule
+$\epsilon$ ($\times1/255$) & 0 & 0.25 & 0.5 & 1 & 2 & 4 & 8 \\\midrule
+\multicolumn{8}{l}{\emph{validation-chosen threshold $\tau$}}\\
+Baseline & \textbf{19.6} & 89.5 & 100 & 100 & 100 & 100 & 100 \\
+Defense & 31.5 & \textbf{34.2} & \textbf{36.6} & \textbf{41.7} & \textbf{49.2} & \textbf{66.9} & \textbf{93.7} \\
+\multicolumn{8}{l}{\emph{threshold 0.5}}\\
+Baseline & \textbf{19.4} & 89.0 & 100 & 100 & 100 & 100 & 100 \\
+Defense & 40.0 & \textbf{43.2} & \textbf{44.9} & \textbf{48.4} & \textbf{55.3} & \textbf{74.1} & \textbf{96.6} \\\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure}[t]\centering
+\fig{tradeoff.png}{\linewidth}
+\caption{Fakes accepted as the attack budget grows (all 600 test fakes, 3 seeds). The baseline is safer only when
+nobody attacks; from about $0.04/255$ on, the defense accepts fewer fakes.}\label{fig:trade}
+\end{figure}
+Table~\ref{tab:trade} and Fig.~\ref{fig:trade} are the main result. At the validation-chosen thresholds, with no
+attack the baseline accepts 19.6\% of the fakes and the defense 31.5\%: the clean price of robustness. A perturbation
+of a quarter of a grey level per pixel ($0.25/255$) already makes the baseline accept 89.5\%, against 34.2\% for the
+defense, and from $0.5/255$ the baseline accepts every fake. The curves cross at about $0.04/255$, so the baseline is
+the safer choice only when no attacker can touch the pixels at all. The defense degrades gradually: it still stops
+58\% of the fakes at $1/255$ and 33\% at $4/255$, and both models fail at $8/255$ (93.7\% vs 100\%). The pattern is the
+same at threshold 0.5. A random-sign noise control of the same size
+raises the baseline's APCER from 19.4\% to 41.3\% but leaves the defense almost unchanged (42.3\%), so even
+unsophisticated perturbations hurt the undefended model. Conditionally on fakes rejected without attack, a $2/255$
+attack flips $25.1\pm0.7$\% for the defense against 100\% for the baseline; a stronger attack (PGD-50, two restarts,
+two losses) leaves it at 13.9\% at $1/255$, raises it by one point at $2/255$ (26.1\%) and by 5.3 points at $4/255$
+(53.3\% to 58.6\%), so the small-budget robustness is not an artifact of a weak attack or of gradient masking. Real faces attacked toward ``spoof'' are rejected by both models ($\ge$98\%), as expected for a
+defense trained against the accept-a-fake threat.
+
+\begin{figure}[t]\centering
+\fig{roc_det.png}{\linewidth}
+\caption{ROC (left) and DET (right) curves of the baseline and the defense on the clean test set, one line per seed.
+The gap between the curves is the clean price of robustness.}\label{fig:roc}
+\end{figure}
+\begin{figure}[t]\centering
+\fig{alternatives_tradeoff.png}{0.92\linewidth}
+\caption{Clean ACER against conditional attack success at $2/255$ for every variant (test, 0.5 threshold). Weight
+interpolation traces the trade-off between the two models; the selected defense is the most robust point.}\label{fig:alt}
+\end{figure}
+
+\subsection{Error analysis}
+\begin{table}[t]\centering\small
+\caption{Test fakes accepted as live by type (threshold 0.5, mean of 3 seeds; data v3).}\label{tab:type}
+\begin{tabular}{lrrr}\toprule
+Spoof type (test count) & Baseline & Defense & Change \\\midrule
+PC screen (243) & 46.0\% & 82.2\% & +36.2 \\
+Phone screen (202) & 0.8\% & 15.2\% & +14.4 \\
+Photo (76) & 2.6\% & 3.5\% & +0.9 \\
+A4 print (39) & 0.0\% & 2.6\% & +2.6 \\
+Pad screen (24) & 0.0\% & 8.3\% & +8.3 \\
+Poster (16) & 8.3\% & 25.0\% & +16.7 \\\midrule
+All (600) & 19.4\% & 40.0\% & +20.6 \\\bottomrule
+\end{tabular}
+\end{table}
+\textbf{Screen replays} (Table~\ref{tab:type}). The price is paid almost entirely on PC-screen replays: the defense accepts 82\% of them
+(baseline 46\%), against 15\% of phone replays and about 3\% of photos and prints (means over seeds, threshold 0.5).
+\emph{Hypothesis:} the baseline detects screens by faint moir\'e and pixel-grid texture; adversarial training teaches
+the model to distrust exactly such low-amplitude, high-frequency evidence, because the attacker can create or erase it
+within $2/255$. Sharp, well-lit PC captures, whose texture is already faint, then look live.
+\textbf{Lighting and setting.} Failures concentrate in normal light (51\% of fakes accepted) and indoors (46\%) against
+3--11\% in strong, back or dark light and 5\% outdoors: \emph{hypothesis}, these are the conditions of the sharp screen
+captures above, not a lighting effect in itself.
+\textbf{Demographics.} The defense accepts fakes of women more often than of men (35.7\% vs 21.7\% at $\tau$), but
+women's test fakes are 45\% PC screens against 26\% for men, so most of the apparent gap is attack type, not gender.
+\textbf{Demo.} In Kiosk Guard, attacks crafted against the baseline flip it to $p=1.00$, while the defense's $p$ moves by
+at most 2.5 points; one sharp phone replay of a real face fooled the baseline ($p=0.62$) but not the defense.
+
+\subsection{Reproducibility}
+Seeds 0--2; every number in Secs.~III--VI comes from scripts in the repository (\texttt{scripts/run\_data3\_mac.sh},
+\texttt{run\_improve\_mac.sh}, \texttt{run\_tradeoff\_mac.sh}) at commit \pending{hash}, run on an Apple M-series GPU
+(PyTorch MPS). Logs, tables and the two final models (seed 2, chosen on validation) are in \texttt{results/}.
+
+\subsection{Limitations}
+One dataset of celebrity photos and their re-captures; a 600/600 test sample in which PC screens dominate and several
+fakes repeat the same subject; a digital attack only, which assumes the attacker can inject frames; and three seeds,
+which bound but do not remove seed variance (the baseline's APCER varies from 14\% to 27\% across seeds).
+
+\section{Conclusion and Next Steps}
+Adversarial fine-tuning buys real robustness at small budgets, and its price is clean accuracy on screen replays; which
+model a deployer should choose depends on whether attackers are expected, and the crossover budget makes that choice
+concrete. Before the final report we will test whether the digital attack survives camera recapture, and add saliency
+maps of where each model looks.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}

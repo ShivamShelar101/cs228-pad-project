@@ -15,10 +15,7 @@ function ResultCard({ title, r }) {
       <div style={{ fontSize: 28, fontWeight: 700, color: good ? colors.live : colors.spoof }}>
         {good ? "LIVE" : "SPOOF"}
       </div>
-      <div style={{ color: colors.text, marginTop: 4 }}>P(live) {(r.prob_live * 100).toFixed(1)}%</div>
-      {r.threshold !== undefined && (
-        <div style={{ color: colors.dim, fontSize: 13, marginTop: 2 }}>threshold {(r.threshold * 100).toFixed(0)}% (chosen on validation)</div>
-      )}
+      <div style={{ color: colors.text, marginTop: 4 }}>confidence {(r.confidence * 100).toFixed(1)}%</div>
     </div>
   );
 }
@@ -30,10 +27,6 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
-  // Real-world test log: when both are set, every Verify is saved to app/backend/test_log.csv
-  const [condition, setCondition] = useState("");
-  const [truth, setTruth] = useState("");
-  const [count, setCount] = useState(0);
 
   useEffect(() => {
     let stream;
@@ -60,12 +53,13 @@ export default function App() {
     return () => stream && stream.getTracks().forEach((t) => t.stop());
   }, []);
 
-  // Crop a square around the detected face (with the same 1.5x margin as the training crops)
-  // and return a 224x224 PNG data URL. Works on the webcam <video> or an uploaded <img>.
-  function cropFrom(source, W, H) {
-    const res = landmarkerRef.current.detectForVideo(source, performance.now());
+  // Crop a square around the detected face (with margin) and return a 224x224 PNG data URL.
+  function cropFace() {
+    const video = videoRef.current;
+    const res = landmarkerRef.current.detectForVideo(video, performance.now());
     const lm = res.faceLandmarks && res.faceLandmarks[0];
     if (!lm) return null;
+    const W = video.videoWidth, H = video.videoHeight;
     const xs = lm.map((p) => p.x * W), ys = lm.map((p) => p.y * H);
     const minX = Math.min(...xs), maxX = Math.max(...xs);
     const minY = Math.min(...ys), maxY = Math.max(...ys);
@@ -76,13 +70,8 @@ export default function App() {
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, 224, 224);
-    ctx.drawImage(source, cx - side / 2, cy - side / 2, side, side, 0, 0, 224, 224);
+    ctx.drawImage(video, cx - side / 2, cy - side / 2, side, side, 0, 0, 224, 224);
     return canvas.toDataURL("image/png");
-  }
-
-  function cropFace() {
-    const video = videoRef.current;
-    return cropFrom(video, video.videoWidth, video.videoHeight);
   }
 
   async function send(dataUrl) {
@@ -92,13 +81,10 @@ export default function App() {
       const res = await fetch(API, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image_b64: dataUrl, condition, truth }),
+        body: JSON.stringify({ image_b64: dataUrl }),
       });
       setResult(await res.json());
-      if (condition && truth) {
-        setCount((c) => c + 1);
-        setStatus(`Done. Logged try for "${condition}" (${truth}).`);
-      } else setStatus("Done.");
+      setStatus("Done.");
     } catch (e) {
       setResult(null);
       setStatus("Backend not reachable. Is uvicorn running on port 8000?");
@@ -113,23 +99,11 @@ export default function App() {
     send(url);
   }
 
-  // Uploaded files: a 224x224 image is already a face crop (e.g. the demo_images pairs) and is sent
-  // untouched, so the attack's pixel pattern survives. Anything else gets the same face crop as the webcam.
   function onUpload(e) {
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        if (img.naturalWidth === 224 && img.naturalHeight === 224) return send(reader.result);
-        if (!landmarkerRef.current) return setStatus("Face detector still loading, try again.");
-        const url = cropFrom(img, img.naturalWidth, img.naturalHeight);
-        if (!url) return setStatus("No face found in that image.");
-        send(url);
-      };
-      img.src = reader.result;
-    };
+    reader.onload = () => send(reader.result);
     reader.readAsDataURL(file);
   }
 
@@ -152,17 +126,6 @@ export default function App() {
             </label>
           </div>
           <div style={{ color: colors.dim, marginTop: 8, fontSize: 14 }}>{status}</div>
-          <div style={{ marginTop: 16, padding: 12, background: colors.card, borderRadius: 10, maxWidth: 480 }}>
-            <div style={{ fontSize: 14, color: colors.text, marginBottom: 8 }}>Test log (optional): fill both to save every Verify</div>
-            <input value={condition} onChange={(e) => { setCondition(e.target.value); setCount(0); }}
-                   placeholder='condition, e.g. "laptop replay" or "real face, dim room"'
-                   style={{ width: "100%", padding: 8, borderRadius: 6, border: "none", marginBottom: 8, boxSizing: "border-box" }} />
-            <div style={{ display: "flex", gap: 16, alignItems: "center", color: colors.dim, fontSize: 14 }}>
-              <label><input type="radio" name="truth" checked={truth === "live"} onChange={() => setTruth("live")} /> really live</label>
-              <label><input type="radio" name="truth" checked={truth === "spoof"} onChange={() => setTruth("spoof")} /> really fake</label>
-              <span style={{ marginLeft: "auto" }}>{count} logged</span>
-            </div>
-          </div>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           {preview && <img src={preview} alt="what the model saw" width={224} height={224} style={{ borderRadius: 12 }} />}
