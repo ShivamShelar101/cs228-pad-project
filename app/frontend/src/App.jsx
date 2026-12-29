@@ -15,7 +15,7 @@ function ResultCard({ title, r }) {
       <div style={{ fontSize: 28, fontWeight: 700, color: good ? colors.live : colors.spoof }}>
         {good ? "LIVE" : "SPOOF"}
       </div>
-      <div style={{ color: colors.text, marginTop: 4 }}>confidence {(r.confidence * 100).toFixed(1)}%</div>
+      <div style={{ color: colors.text, marginTop: 4 }}>live score {(r.prob_live * 100).toFixed(1)}% (needs {(r.threshold * 100).toFixed(1)}%)</div>
     </div>
   );
 }
@@ -83,8 +83,14 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ image_b64: dataUrl }),
       });
-      setResult(await res.json());
-      setStatus("Done.");
+      const data = await res.json();
+      if (res.ok) {
+        setResult(data);
+        setStatus("Done.");
+      } else {
+        setResult(null);
+        setStatus(typeof data.detail === "string" ? data.detail : "The backend rejected that image.");
+      }
     } catch (e) {
       setResult(null);
       setStatus("Backend not reachable. Is uvicorn running on port 8000?");

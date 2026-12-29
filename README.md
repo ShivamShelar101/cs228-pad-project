@@ -88,6 +88,8 @@ validation only, trains it on 3 seeds, and writes the final comparison table and
 | `notebooks/` | the Kaggle notebook |
 
 ## Things to know
+- Kiosk Guard uses the validation-chosen cut-off per model from `app/backend/thresholds.json` (0.5 if the file is missing).
+- Backend tests: `pip install pytest httpx && python -m pytest tests`.
 - `pgd_attack` works in real pixel units and keeps images valid. Tune `--eps` in `evaluate.py` /
   `train_hardened.py` if the attack is too weak or strong.
 - The regularizer is a single-dataset simplification of the CVPR 2023 method, not a reproduction.

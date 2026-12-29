@@ -9,6 +9,7 @@ still fool the BASELINE after 8-bit saving are kept, so the demo is honest.
         --baseline checkpoints/baseline/seed0_best.pt --n 8 --out demo_images
 """
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -29,8 +30,14 @@ def main():
     ap.add_argument("--arch", default="resnet18")
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--eps", type=float, default=8 / 255)
+    ap.add_argument("--thresholds", default=None,
+                    help="JSON with P(live) cut-offs {'baseline': .., 'hardened': ..}; 0.5 if omitted")
     ap.add_argument("--out", default="demo_images")
     args = ap.parse_args()
+
+    thr = {"baseline": 0.5, "hardened": 0.5}
+    if args.thresholds:
+        thr.update(json.loads(Path(args.thresholds).read_text()))
 
     device = get_device()
     _, _, test_loader, c2i = get_dataloaders(args.data_root, batch_size=16, num_workers=0)
@@ -48,7 +55,11 @@ def main():
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    kept, tried = 0, 0
+    kept, tried, summary = 0, 0, []
+
+    def finish():
+        (out / "summary.json").write_text(json.dumps({"eps": args.eps, "thresholds": thr, "images": summary}, indent=2))
+
     for imgs, labels in test_loader:
         imgs, labels = imgs.to(device), labels.to(device)
         mask = labels == spoof_idx
@@ -56,7 +67,7 @@ def main():
             continue
         x = imgs[mask]
         with torch.no_grad():
-            correctly_caught = base(x) < 0          # only attack fakes the baseline rejects
+            correctly_caught = torch.sigmoid(base(x)) < thr["baseline"]          # only attack fakes the baseline rejects
         x = x[correctly_caught]
         if len(x) == 0:
             continue
@@ -66,20 +77,27 @@ def main():
         pix8 = torch.round(pix * 255) / 255
         adv_q = (pix8 - mean) / std
         with torch.no_grad():
-            fooled_base = base(adv_q) > 0
-            fooled_hard = (hard(adv_q) > 0) if hard else None
+            fooled_base = torch.sigmoid(base(adv_q)) >= thr["baseline"]
+            fooled_hard = (torch.sigmoid(hard(adv_q)) >= thr["hardened"]) if hard else None
+        clean = torch.round(torch.clamp(x * std + mean, 0, 1) * 255)
         for i in range(len(x)):
             tried += 1
             if not fooled_base[i]:
                 continue
             arr = (pix8[i].permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)
             Image.fromarray(arr).save(out / f"attacked_{kept:02d}.png")
+            Image.fromarray(clean[i].permute(1, 2, 0).cpu().numpy().astype(np.uint8)).save(out / f"clean_{kept:02d}.png")
+            summary.append({"clean": f"clean_{kept:02d}.png", "attacked": f"attacked_{kept:02d}.png",
+                            "baseline_fooled": True,
+                            "hardened_fooled": None if fooled_hard is None else bool(fooled_hard[i])})
             note = "" if fooled_hard is None else f" | hardened fooled: {bool(fooled_hard[i])}"
             print(f"saved attacked_{kept:02d}.png (baseline fooled){note}")
             kept += 1
             if kept >= args.n:
+                finish()
                 print(f"done: {kept} images in {out}/ (tried {tried})")
                 return
+    finish()
     print(f"done: only {kept} images fooled the baseline (tried {tried}). Try a larger --eps.")
 
 

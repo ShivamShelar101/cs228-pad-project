@@ -19,9 +19,11 @@ python -m data.prepare_celeba_spoof --src ./fake_celeba --dst ./data_dummy --per
 
 EXTRA="--no_pretrained" EPOCHS=1 bash scripts/run_experiment.sh ./data_dummy
 
+echo '{"baseline": 0.5, "hardened": 0.5}' > data_dummy/thresholds.json
 python -m scripts.make_attacked_images --data_root ./data_dummy \
     --baseline checkpoints/baseline/seed0_best.pt \
-    --hardened checkpoints/full/seed0_best.pt --n 3 --out demo_images
+    --hardened checkpoints/full/seed0_best.pt --thresholds data_dummy/thresholds.json --n 3 --out demo_images
+test -f demo_images/summary.json
 EPOCHS=1 bash scripts/bundle_outputs.sh
 
 python -m export.export_onnx --ckpt bundle/checkpoints/baseline_seed0_best.pt --out smoke_baseline.onnx
